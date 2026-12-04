@@ -732,20 +732,46 @@ DONOR_TAG_PATTERN = r"(?i)\s*[,—–-]\s*(?:" + "|".join(DONOR_CHANNEL_TAGS) + 
 def strip_donor_artifacts(text: str) -> str:
     cleaned = re.sub(r"https?://(?:t|telegram)\.me/[A-Za-z0-9_+/]+", "", text, flags=re.IGNORECASE)
     cleaned = re.sub(r"t\.me/[A-Za-z0-9_+/]+", "", cleaned, flags=re.IGNORECASE)
-    # Видаляємо @-згадки лише донорів, не чіпаючи легітимні @username (напр. офіційні канали)
+    # Видаляємо @-згадки донорів усюди, а також будь-які чужі @username-підписи у фіналі/окремих рядках
     if DONOR_USERNAME_PATTERN:
         cleaned = re.sub(rf"(?i)@(?:{DONOR_USERNAME_PATTERN})\b", "", cleaned)
 
+    footer_markers = [
+        "підписатися", "подписаться", "підписатись", "подписатись",
+        "підпишись", "подпишись", "приєднатися", "читати далі", "долучайтесь",
+        "читайте нас у", "слідкуйте за нами", "наші соцмережі",
+        "в описі каналу", "в описании канала", "у закріплених", "в закріпі",
+        "в закрепе", "в шапці профілю", "надіслати новину", "прислать новость",
+        "запропонувати новину", "предложить новость", "зворотний зв'язок",
+        "обратная связь", "з питань реклами", "по вопросам рекламы",
+        "резервний канал", "резервный канал", "основний канал", "основной канал",
+        "наш чат", "наш бот"
+    ]
+
     lines = cleaned.splitlines()
     filtered_lines = []
-    for l in lines:
-        l_str = l.strip().lower()
-        if any(w in l_str for w in ["підписатися", "подписаться", "підпишись", "подпишись", "приєднатися", "читати далі", "долучайтесь", "читайте нас у", "слідкуйте за нами", "наші соцмережі", "в описі каналу", "в описании канала", "у закріплених", "в закріпі", "в закрепе", "в шапці профілю"]):
+    for idx, l in enumerate(lines):
+        l_strip = l.strip()
+        l_str = l_strip.lower()
+        if not l_strip:
+            filtered_lines.append("")
+            continue
+        if any(w in l_str for w in footer_markers):
             continue
         if re.search(r"(?:google|youtube|threads|facebook|instagram|tiktok)\s*[|•/]\s*(?:x\b|google|youtube|threads|facebook|instagram|tiktok)", l_str):
             continue
-        cleaned_l = re.sub(DONOR_TAG_PATTERN, "", l).rstrip(" ,—–-")
-        filtered_lines.append(cleaned_l)
+        # Окремі рядки-підписи виду "@channel", "👉 @channel", "📩 @bot" або "Канал | Новини"
+        if re.match(r"^(?:[👉🔗📌📩📢📲✈️⚡️🔥🚀🇺🇦🇷🇺|—–\-\s]*)(?:@[A-Za-z0-9_]{3,}|джерело\s*:|источник\s*:).*$", l_strip, re.IGNORECASE):
+            if len(l_strip) <= 80:
+                continue
+        if idx >= len(lines) - 2 and len(l_strip) <= 55:
+            if re.match(r"^(?:👉|🔗|📌|📩|📢|📲|✈️)", l_strip) or ("|" in l_strip and not re.search(r"\d", l_strip)):
+                continue
+        # Прибираємо хвостовий @username у кінці рядка (напр. "... — @some_channel")
+        cleaned_l = re.sub(r"\s*(?:[,—–\-|👉🔗•]+\s*)?@[A-Za-z0-9_]{3,}\s*$", "", l)
+        cleaned_l = re.sub(DONOR_TAG_PATTERN, "", cleaned_l).rstrip(" ,—–-")
+        if cleaned_l.strip():
+            filtered_lines.append(cleaned_l)
     cleaned = "\n".join(filtered_lines)
     cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
     return cleaned.strip()
@@ -761,6 +787,41 @@ def clean_ai_fluff(text: str) -> str:
     for p in fluff_patterns:
         cleaned = re.sub(p, '', cleaned, flags=re.IGNORECASE | re.DOTALL)
     return cleaned.strip()
+
+
+def fix_inappropriate_emojis(text: str) -> str:
+    """
+    Прибирає скорботні емодзі (🕯, 💔), якщо новина про втрати російських окупантів/ворога,
+    а не про загибель українців чи цивільних.
+    """
+    if "🕯" not in text and "💔" not in text:
+        return text
+
+    t = text.lower()
+    enemy_loss_markers = [
+        "окупант", "російських військових", "російських солдат", "російської армії",
+        "армії рф", "військ рф", "втрат рф", "втрати рф", "втрати ворога",
+        "загарбник", "ворожих", "ворожої", "ворожого", "росіян на фронті"
+    ]
+    ukrainian_or_civilian_markers = [
+        "цивільн", "мирн", "житлових", "житловий", "дітей", "дитин",
+        "захисник", "наших воїн", "воїна зсу", "бійця зсу", "бійців зсу",
+        "українськ", "українець", "українка", "рятувальн", "медик", "лікарн", "школ", "садоч"
+    ]
+    is_enemy_losses = any(m in t for m in enemy_loss_markers) and not any(m in t for m in ukrainian_or_civilian_markers)
+    if not is_enemy_losses:
+        return text
+
+    lines = text.splitlines()
+    if lines:
+        lines[0] = re.sub(r"[🕯💔]\s*", "🔥 ", lines[0]).strip()
+        # Якщо поруч опинились два 🔥, залишаємо один
+        lines[0] = re.sub(r"(?:🔥\s*){2,}", "🔥 ", lines[0])
+    for i in range(1, len(lines)):
+        lines[i] = re.sub(r"\s*[🕯💔]\s*", " ", lines[i])
+        lines[i] = re.sub(r"\s+([.,!?;:])", r"\1", lines[i])
+        lines[i] = re.sub(r" {2,}", " ", lines[i]).strip()
+    return "\n".join(lines).strip()
 
 
 def remove_redundant_body(text: str) -> str:
@@ -825,7 +886,7 @@ SYSTEM_PROMPT = """Ти — головний редактор провідног
 1. СУВОРА ФАКТИЧНІСТЬ ТА ЛОГІКА (ЖОДНИХ ВИГАДОК!):
    - Пиши ВИКЛЮЧНО за фактами, які є у вихідному тексті!
    - КАТЕГОРИЧНО ЗАБОРОНЕНО вигадувати чи змінювати числа, дати, кількість загиблих, зниклих, постраждалих чи днів (перенось усі цифри 1-в-1 з оригіналу!), а також вигадувати час (напр. «22:15»), пожежі, рятувальників, медиків, евакуацію чи заяви ЗСУ, якщо цього НЕМАЄ в оригіналі!
-   - ЕМОДЗІ: для новин про загиблих, поранених чи руйнування використовуй ТІЛЬКИ стримані емодзі (🕯, 💔, ❗️, 🚨), а для стандартних політичних/дипломатичних заяв — нейтральні (🗣, ⚡️, 🇺🇦, 📌). КАТЕГОРИЧНО ЗАБОРОНЕНО ставити недоречні емодзі (🤭, 😂, 🥳) на трагедії чи емодзі 🤯 на звичайні заяви політиків!
+   - ЕМОДЗІ: скорботні емодзі (🕯, 💔) використовуй ТІЛЬКИ коли йдеться про загибель/поранення українців, цивільних або наших захисників (також доречні ❗️, 🚨). Якщо новина про втрати чи ліквідацію російських окупантів, ворожої техніки або удари по РФ — КАТЕГОРИЧНО ЗАБОРОНЕНО ставити 🕯 чи 💔 (став 🔥, 💥, 🎯 або ⚡️)! Для стандартних політичних/дипломатичних заяв бери нейтральні (🗣, ⚡️, 🇺🇦, 📌). КАТЕГОРИЧНО ЗАБОРОНЕНО ставити недоречні емодзі (🤭, 😂, 🥳) на трагедії, емодзі 🤯 на звичайні заяви політиків, а також вставляти емодзі всередину речень!
    - Якщо вихідна новина коротка (1–2 речення) — твій пост ТЕЖ має бути коротким (заголовок + 1 коротке речення). НІКОЛИ не роздувай коротке повідомлення!
    - Уважно читай ролі учасників (особливо зворотний порядок слів «його призначив Х», «її звільнив Y»): якщо написано «Дука заявив, що його призначив Василь Малюк» — призначили САМЕ Дуку, а Малюк — той, хто призначив! КАТЕГОРИЧНО ЗАБОРОНЕНО перевертати дію навпаки («Малюк призначений...») або плутати, хто кому відмовляє чи хто на кого скаржиться.
    - КАТЕГОРИЧНО ЗАБОРОНЕНО підставляти імена політиків (Зеленський, Трамп тощо), власні імена людей (якщо в оригіналі лише прізвище «Світоліна» — НЕ вигадуй ім'я «Ірина»!) або національність/приналежність («український», «ЗСУ», «російський»), якщо їх НЕМАЄ в оригіналі! Події у США чи світі не приписуй Україні.
@@ -1182,15 +1243,24 @@ def has_russian_text(text: str) -> bool:
     ru_markers = [
         r"\bв киеве\b", r"\bв харькове\b", r"\bв одессе\b", r"\bв днепре\b",
         r"\bпопадание\b", r"\bместные сми\b", r"\bсообщают\b", r"\bв результате\b",
-        r"\bпроизошел\b", r"\bпроизошла\b", r"\bсейчас\b", r"\bтакже\b", r"\bоднако\b",
-        r"\bмид\b", r"\bсша\b", r"\bрасскажет\b", r"\bзаявил\b", r"\bпозицию\b",
-        r"\bесли\b", r"\bтоже\b", r"\bразрушит\b", r"\bокажутся\b", r"\bмосты\b"
+        r"\bпроизошел\b", r"\bпроизошла\b", r"\bпроизошло\b", r"\bсейчас\b",
+        r"\bтакже\b", r"\bоднако\b", r"\bмид\b", r"\bрасскажет\b",
+        r"\bзаявил\b", r"\bзаявила\b", r"\bзаявили\b", r"\bсообщил\b", r"\bсообщила\b",
+        r"\bпозицию\b", r"\bесли\b", r"\bтоже\b", r"\bразрушит\b", r"\bокажутся\b", r"\bмосты\b",
+        r"\bчто\b", r"\bэто\b", r"\bуже\b", r"\bеще\b", r"\bбыло\b", r"\bбудет\b",
+        r"\bпосле\b", r"\bчерез\b", r"\bмежду\b", r"\bоколо\b", r"\bболее\b",
+        r"\bсегодня\b", r"\bвчера\b", r"\bзавтра\b", r"\bроссии\b", r"\bроссию\b",
+        r"\bукраины\b", r"\bукраине\b", r"\bукраину\b", r"\bнаходится\b",
+        r"\bпогибли\b", r"\bпострадали\b", r"\bвзрыв\b", r"\bпожар\b",
+        r"\bкоторый\b", r"\bкоторая\b", r"\bкоторые\b", r"\bсвоих\b",
+        r"\bэтого\b", r"\bэтом\b", r"\bэтой\b", r"\bтолько\b", r"\bдаже\b",
+        r"\bздесь\b", r"\bчтобы\b", r"\bпотому\b", r"\bпоэтому\b", r"\bочень\b"
     ]
     if any(re.search(p, t) for p in ru_markers):
         return True
     cyrillic_count = len(re.findall(r"[а-яА-ЯёЁ]", t))
     has_ukr_letters = any(ch in t for ch in ["і", "ї", "є", "ґ"])
-    if cyrillic_count > 25 and not has_ukr_letters:
+    if cyrillic_count > 20 and not has_ukr_letters:
         return True
     return False
 
@@ -1350,6 +1420,7 @@ def rewrite_news(raw_text: str, published_titles: list) -> str:
 
     content = clean_ai_fluff(content)
     content = clean_surzhyk_and_russian(content)
+    content = fix_inappropriate_emojis(content)
     if has_russian_text(content) or has_foreign_language_text(content):
         content = translate_to_ukrainian(content)
         if not content.strip() or has_russian_text(content) or has_foreign_language_text(content):
@@ -1371,7 +1442,7 @@ def rewrite_news(raw_text: str, published_titles: list) -> str:
         if not retry_content or is_ai_refusal(retry_content) or has_hallucinated_facts(cleaned_input, retry_content):
             logger.warning("Повторна спроба також містила домисли. Пропускаємо пост, щоб не публікувати фейк.")
             return ""
-        content = remove_redundant_body(strip_donor_artifacts(clean_surzhyk_and_russian(clean_ai_fluff(retry_content))))
+        content = fix_inappropriate_emojis(remove_redundant_body(strip_donor_artifacts(clean_surzhyk_and_russian(clean_ai_fluff(retry_content)))))
         if is_corrupted_output(content):
             return ""
 
@@ -1396,6 +1467,8 @@ def rewrite_news_for_admin(raw_text: str) -> str:
 
 ЗАВДАННЯ:
 Зроби ГОТОВИЙ Telegram-пост (ніяких балачок, питань чи вступних слів!):
+- ОБОВ'ЯЗКОВО ПЕРЕКЛАДИ 100% ТЕКСТУ ЧИСТОЮ УКРАЇНСЬКОЮ МОВОЮ (якщо оригінал російською, англійською чи іншою мовою — не залишай жодного іншомовного речення)!
+- ОБОВ'ЯЗКОВО ВИДАЛИ будь-які чужі підписи, назви каналів («Труха», «Інсайдер» тощо), @username, посилання t.me та заклики підписатися!
 - Рядок 1: **Емодзі + чіткий заголовок**
 {spacer_line}{length_instruction}
 - КАТЕГОРИЧНО ЗАБОРОНЕНО вигадувати імена політиків (напр. Зеленського, якщо в тексті «бункерний» — це Путін!), час (22:15), постраждалих, пожежників, евакуацію чи заяви ЗСУ, яких немає в оригіналі!
@@ -1426,6 +1499,7 @@ def rewrite_news_for_admin(raw_text: str) -> str:
 
     content = clean_ai_fluff(content)
     content = clean_surzhyk_and_russian(content)
+    content = fix_inappropriate_emojis(content)
     if has_russian_text(content) or has_foreign_language_text(content):
         content = translate_to_ukrainian(content)
         if not content.strip():
@@ -2069,6 +2143,8 @@ def _process_and_publish_admin_post(chat_id, raw_text: str, photo_url: str = Non
     if raw_text and raw_text.strip():
         rewritten = rewrite_news_for_admin(raw_text)
         if not rewritten:
+            rewritten = format_fallback_post(strip_donor_artifacts(raw_text))
+        if not rewritten:
             rewritten = strip_donor_artifacts(raw_text)
 
     if media_items and len(media_items) == 1:
@@ -2169,6 +2245,31 @@ def handle_incoming_update(update: dict):
 
     if not raw_text and msg.get("forward_from_chat"):
         raw_text = msg.get("caption") or msg.get("text") or ""
+
+    # Видаляємо приховані Telegram-посилання (text_link на t.me/...) у підписах пересланих постів
+    entities = msg.get("entities") or msg.get("caption_entities") or []
+    if raw_text and entities:
+        ranges_to_cut = []
+        for ent in entities:
+            ent_type = ent.get("type")
+            ent_url = (ent.get("url") or "").lower()
+            off = ent.get("offset", 0)
+            ln = ent.get("length", 0)
+            if ln <= 0:
+                continue
+            try:
+                utf16 = raw_text.encode("utf-16-le")
+                snippet = utf16[off * 2:(off + ln) * 2].decode("utf-16-le", errors="ignore").strip()
+            except Exception:
+                snippet = ""
+            if ent_type == "text_link" and ("t.me/" in ent_url or "telegram.me/" in ent_url):
+                if (off + ln >= len(raw_text) - 80) or any(w in snippet.lower() for w in ["підпис", "подпис", "канал", "надісл", "присл", "предлож", "запропон", "труха", "інсайдер", "инсайдер", "джерел", "источник", "чат", "бот"]):
+                    ranges_to_cut.append((off, off + ln, snippet))
+        if ranges_to_cut:
+            for _, _, snip in sorted(ranges_to_cut, reverse=True):
+                if snip:
+                    raw_text = raw_text.replace(snip, "")
+            raw_text = re.sub(r"\n{3,}", "\n\n", raw_text).strip()
 
     photo = msg.get("photo")
     video = msg.get("video") or msg.get("animation")
