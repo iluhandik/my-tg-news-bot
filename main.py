@@ -1058,6 +1058,40 @@ def has_hallucinated_facts(source_text: str, output_text: str) -> bool:
 
     out_nums = set(re.findall(r"\b\d+\b", out_l)) - {"2026", "365"}
     src_nums = set(re.findall(r"\b\d+\b", src_l))
+    # Додаємо числа, записані словами в оригіналі (напр. "четыре метра" -> "4")
+    word_to_num = {
+        "один": "1", "одна": "1", "одне": "1", "одного": "1", "однієї": "1", "одно": "1",
+        "два": "2", "дві": "2", "две": "2", "двох": "2", "двух": "2",
+        "три": "3", "трьох": "3", "трех": "3", "трёх": "3",
+        "чотири": "4", "четыре": "4", "чотирьох": "4", "четырех": "4", "четырёх": "4",
+        "п'ять": "5", "пять": "5", "пяти": "5", "п'яти": "5",
+        "шість": "6", "шесть": "6", "шести": "6",
+        "сім": "7", "семь": "7", "семи": "7",
+        "вісім": "8", "восемь": "8", "восьми": "8",
+        "дев'ять": "9", "девять": "9", "девяти": "9", "дев'яти": "9",
+        "десять": "10", "десяти": "10",
+        "одинадцять": "11", "одиннадцать": "11",
+        "дванадцять": "12", "двенадцать": "12",
+        "тринадцять": "13", "тринадцать": "13",
+        "чотирнадцять": "14", "четырнадцать": "14",
+        "п'ятнадцять": "15", "пятнадцать": "15",
+        "шістнадцять": "16", "шестнадцать": "16",
+        "сімнадцять": "17", "семнадцать": "17",
+        "вісімнадцять": "18", "восемнадцать": "18",
+        "дев'ятнадцять": "19", "девятнадцать": "19",
+        "двадцять": "20", "двадцать": "20",
+        "тридцять": "30", "тридцать": "30",
+        "сорок": "40",
+        "п'ятдесят": "50", "пятьдесят": "50",
+        "шістдесят": "60", "шестьдесят": "60",
+        "сімдесят": "70", "семьдесят": "70",
+        "вісімдесят": "80", "восемьдесят": "80",
+        "дев'яносто": "90", "девяносто": "90",
+        "сто": "100", "тисяча": "1000", "тысяча": "1000",
+    }
+    for word, digit in word_to_num.items():
+        if re.search(rf"\b{re.escape(word)}\b", src_l):
+            src_nums.add(digit)
     invented_nums = out_nums - src_nums
     if invented_nums:
         logger.warning(f"Галюцинація цифр! У тексті з'явились числа {invented_nums}, яких немає в оригіналі.")
@@ -1298,10 +1332,10 @@ def _google_translate_ru_to_uk(text: str) -> str:
             data = resp.json()
             if isinstance(data, list) and data and isinstance(data[0], list):
                 translated = "".join(part[0] for part in data[0] if part and part[0])
-                if translated.strip() and has_russian_text(translated) is False:
+                if translated.strip() and not has_russian_text(translated) and not has_foreign_language_text(translated):
                     return translated.strip()
-                if translated.strip() and translated.strip() != text.strip():
-                    return translated.strip()
+                if translated.strip():
+                    logger.warning("Google Translate повернув частково неперекладений текст — пробую резервний MyMemory.")
     except Exception as e:
         logger.warning(f"Помилка резервного перекладу Google Translate: {e}")
 
@@ -1321,7 +1355,10 @@ def _google_translate_ru_to_uk(text: str) -> str:
                 if tr:
                     out_parts.append(tr)
         if out_parts:
-            return " ".join(out_parts).strip()
+            mm_text = " ".join(out_parts).strip()
+            if not has_russian_text(mm_text) and not has_foreign_language_text(mm_text):
+                return mm_text
+            logger.warning("MyMemory також повернув неповністю перекладений текст.")
     except Exception as e:
         logger.warning(f"Помилка резервного перекладу MyMemory: {e}")
     return ""
@@ -1452,7 +1489,7 @@ def rewrite_news(raw_text: str, published_titles: list) -> str:
 def rewrite_news_for_admin(raw_text: str) -> str:
     cleaned_input = strip_donor_artifacts(raw_text)
     if not GROQ_API_KEY:
-        return cleaned_input
+        return format_fallback_post(cleaned_input)
 
     is_short = len(cleaned_input) < 150
     length_instruction = (
@@ -1659,7 +1696,11 @@ _RAW_GENERIC_NEWS_STEMS = {
     'дани', 'нові', 'нове', 'новин', 'пост', 'фото', 'віде', 'сьогодн', 'вже',
     'може', 'буде', 'також', 'післ', 'чере', 'європейськ', 'европейск',
     'американськ', 'американск', 'окупаційн', 'оккупацион', 'територ', 'ситуац',
-    'рішен', 'решен', 'поді', 'компан', 'робот', 'официйн', 'продукци', 'продукці', 'ринок', 'рынок'
+    'рішен', 'решен', 'поді', 'компан', 'робот', 'официйн', 'продукци', 'продукці', 'ринок', 'рынок',
+    'ракет', 'дрон', 'шахед', 'удар', 'атак', 'обстріл', 'обстрел', 'вибух', 'взрыв',
+    'фронт', 'ппо', 'окупант', 'оккупант', 'пожеж', 'пожар', 'втрат', 'потер',
+    'санкц', 'уряд', 'правительств', 'перегов', 'армі', 'арми', 'сили', 'ворог', 'враг',
+    'област', 'район', 'село', 'ніч', 'ночь', 'вечер', 'вечір', 'ранок', 'утро'
 }
 GENERIC_NEWS_STEMS = {_normalize_generic_stem(s) for s in _RAW_GENERIC_NEWS_STEMS}
 
@@ -1685,7 +1726,7 @@ def is_duplicate_news(new_text: str, published_history: list, threshold: float =
         is_recent_short = bool(item.get("timestamp") and (now - item["timestamp"]) < 3 * 3600 and smaller_len <= 12)
         is_recent_12h = bool(item.get("timestamp") and (now - item["timestamp"]) < 12 * 3600)
         non_generic_common = {w for w in common if w not in GENERIC_NEWS_STEMS}
-        if (score >= threshold and (len(non_generic_common) >= 1 or score >= 0.60)) or (score >= 0.22 and len(rare_common) >= 4) or (is_recent_12h and score >= 0.14 and len(rare_common) >= 4) or (is_recent_short and score >= 0.18 and len(non_generic_common) >= 2 and any(len(w) >= 6 for w in non_generic_common)):
+        if (score >= threshold and (len(non_generic_common) >= 2 or score >= 0.60)) or (score >= 0.26 and len(rare_common) >= 5) or (is_recent_12h and score >= 0.18 and len(rare_common) >= 5) or (is_recent_short and score >= 0.24 and len(non_generic_common) >= 3 and any(len(w) >= 6 for w in non_generic_common)):
             logger.info(f"Алгоритмічний дублікат! Схожість {score:.2f}, рідкісні спільні корені: {rare_common or common}")
             return True
     return False
@@ -1906,6 +1947,14 @@ def post_to_telegram(text: str, photo_url: str = None, video_url: str = None,
     if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHANNEL_ID:
         logger.error("TELEGRAM_BOT_TOKEN або TELEGRAM_CHANNEL_ID не задано!")
         return False
+
+    if text and (has_russian_text(text) or has_foreign_language_text(text)):
+        logger.warning("Фінальний захист post_to_telegram виявив неперекладений текст (RU/EN) — виконую екстрений переклад.")
+        translated_final = translate_to_ukrainian(text)
+        if not translated_final.strip() or has_russian_text(translated_final) or has_foreign_language_text(translated_final):
+            logger.error("Фінальний захист post_to_telegram: переклад не вдався. Публікацію скасовано, щоб не постити RU/EN!")
+            return False
+        text = strip_donor_artifacts(clean_surzhyk_and_russian(translated_final))
 
     formatted_text = markdown_to_telegram_html(text)
     signature = '\n\n👉 <a href="https://t.me/kropivnit">NEWS УКРАЇНА 365 | Підписатися</a>'
@@ -2141,11 +2190,23 @@ def _process_and_publish_admin_post(chat_id, raw_text: str, photo_url: str = Non
 
     rewritten = ""
     if raw_text and raw_text.strip():
-        rewritten = rewrite_news_for_admin(raw_text)
+        cleaned_raw = strip_donor_artifacts(raw_text)
+        rewritten = rewrite_news_for_admin(cleaned_raw)
         if not rewritten:
-            rewritten = format_fallback_post(strip_donor_artifacts(raw_text))
+            rewritten = format_fallback_post(cleaned_raw)
         if not rewritten:
-            rewritten = strip_donor_artifacts(raw_text)
+            if has_russian_text(cleaned_raw) or has_foreign_language_text(cleaned_raw):
+                logger.error("Адмін-пост не вдалося перекласти українською — публікацію скасовано!")
+                if chat_id:
+                    try:
+                        requests.post(f"{base_api}/sendMessage", json={
+                            "chat_id": chat_id,
+                            "text": "⚠️ Не вдалося перекласти пост українською (ліміт Groq та резервні перекладачі недоступні). Публікацію скасовано, щоб не викладати текст російською. Спробуй надіслати ще раз трохи пізніше."
+                        }, timeout=10)
+                    except Exception:
+                        pass
+                return
+            rewritten = cleaned_raw
 
     if media_items and len(media_items) == 1:
         it = media_items[0]
@@ -2464,6 +2525,7 @@ def bot_worker_loop():
             pass
         threading.Thread(target=telegram_polling_loop, daemon=True).start()
 
+    channel_offset = 0
     while True:
         try:
             now = time.time()
@@ -2478,7 +2540,9 @@ def bot_worker_loop():
                 time.sleep(sleep_sec)
                 continue
 
-            for channel in DONOR_CHANNELS:
+            rotated_channels = DONOR_CHANNELS[channel_offset:] + DONOR_CHANNELS[:channel_offset]
+            channel_offset = (channel_offset + 1) % max(len(DONOR_CHANNELS), 1)
+            for channel in rotated_channels:
                 posts = scrape_channel(channel, seen_set)
 
                 for item in posts:
